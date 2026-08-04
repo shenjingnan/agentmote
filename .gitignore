@@ -43,6 +43,8 @@
 build/
 Build/
 build-*/
+sdkconfig
+sdkconfig.old
 
 # CMake generated files
 CMakeFiles/

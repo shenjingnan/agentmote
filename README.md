@@ -16,7 +16,8 @@ This is an independent, unofficial compatibility project. See
 - Maps GPIO47, GPIO0, GPIO39, and GPIO40 to the core Codex voice workflow.
 - Answers the host RPC methods used for version, status, lighting, and focused
   application synchronization.
-- Exposes firmware APIs for additional Codex key, joystick, and battery events.
+- Exposes a portable semantic control API for Codex actions, joystick, battery,
+  connection, and host events.
 - Uses a bounded 4096-byte receive buffer and validates report fragment sizes.
 - Captures an INMP441 over I2S and enumerates the ESP32-S3 native USB port as
   `AgentMote Microphone` (UAC 2.0, mono, 48 kHz, 16-bit).
@@ -36,10 +37,10 @@ The handheld layout is ordered from top to bottom:
 
 | Position | GPIO | Codex action | Gesture |
 | --- | ---: | --- | --- |
-| Top | 40 | Decline (`ACT08`) | Hold for at least 700 ms, then release |
-| Upper middle | 39 | Approve (`ACT07`) | Press and release |
-| Lower middle | 0 / BOOT | Send (`ACT12`) | Press and release |
-| Bottom | 47 | Mic (`ACT10`) | Hold to talk, release to stop |
+| Top | 40 | Decline | Hold for at least 700 ms, then release |
+| Upper middle | 39 | Approve | Press and release |
+| Lower middle | 0 / BOOT | Send | Press and release |
+| Bottom | 47 | Mic | Hold to talk, release to stop |
 
 Each normally-open switch connects its GPIO to GND when pressed. The firmware
 enables the ESP32-S3 internal pull-ups; do not connect a switch to 3.3 V or 5 V.
@@ -118,24 +119,60 @@ idf.py -p /dev/cu.wchusbserialXXXX erase-flash flash monitor
 The firmware uses standard BLE HID over GATT, so Windows can pair with and
 enumerate the device. Codex command handling still depends on a compatible
 desktop host application. This project does not install a Windows bridge or
-provide ASR, so BLE enumeration alone does not guarantee that Codex will react
-to `ACT10` on Windows.
+provide ASR, so BLE enumeration alone does not guarantee that the host will
+react to the Mic action on Windows.
 
 The USB descriptor is configured specifically for macOS compatibility. Windows
 USB audio behavior is not part of the current validation target.
 
 ## Firmware API
 
-The public interface in `main/codex_micro.h` supports future controls:
+Codex control is split into three layers:
+
+1. Board code maps GPIO, gestures, encoders, or sensors to semantic actions.
+2. `components/codex_control` owns action mapping, JSON-RPC, HID framing, and
+   compatibility identity without exposing ESP-IDF types in its public API.
+3. `components/codex_transport_ble_espidf` owns ESP-IDF BLE pairing,
+   advertising, reconnect, and report delivery.
+
+An ESP-IDF board creates the controller, starts the supplied transport, and
+sends semantic actions:
 
 ```c
-codex_micro_send_key("ACT10", CODEX_KEY_PRESS, -1);
-codex_micro_send_key("ACT10", CODEX_KEY_RELEASE, -1);
-codex_micro_send_joystick(0.75f, 1.0f);
-codex_micro_set_battery(95, false);
+#include "codex_ble_espidf.h"
+#include "codex_control.h"
+
+codex_control_t *control = NULL;
+codex_control_config_t config = {
+    .firmware_version = "1.0.0-my-device",
+    .profile_index = 0,
+    .layer_index = 1,
+};
+
+codex_control_create(&config, &control);
+codex_ble_espidf_start(control);
+codex_control_set_battery(control, 95, false);
+codex_control_send_action(control, CODEX_ACTION_MIC, CODEX_ACTION_PRESS);
+codex_control_send_action(control, CODEX_ACTION_MIC, CODEX_ACTION_RELEASE);
+codex_control_send_joystick(control, 0.75f, 1.0f);
 ```
 
-The wire identity and protocol are private compatibility behavior and may
+For another ESP-IDF board, reuse both components and change only its board
+configuration and input-to-action mapping. A different MCU platform implements
+the callbacks in `codex_control_transport.h` once for that platform; its board
+applications still use only `codex_control.h`. The raw-key function is an
+explicitly unstable escape hatch and should not appear in normal board code.
+
+The portable core can be built and tested without the ESP-IDF build system:
+
+```sh
+cmake -S components/codex_control -B /tmp/codex-control \
+  -DCODEX_CONTROL_CJSON_DIR=/path/to/cJSON
+cmake --build /tmp/codex-control
+ctest --test-dir /tmp/codex-control --output-on-failure
+```
+
+The wire identity and protocol remain private compatibility behavior and may
 change in a future ChatGPT desktop release. Physical-device validation should
 include pairing from a clean host state, press/release delivery, disconnect
 recovery, and host RPC responses.

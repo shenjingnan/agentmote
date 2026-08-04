@@ -1,12 +1,10 @@
-#include "codex_micro.h"
+#include "codex_ble_espidf.h"
 
 #include <stdatomic.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stddef.h>
+#include <stdint.h>
 
-#include "cJSON.h"
-#include "codex_protocol.h"
+#include "codex_control_transport.h"
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_check.h"
@@ -20,59 +18,19 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-#define CODEX_DEVICE_NAME "Codex Micro"
-#define CODEX_MANUFACTURER_NAME "Work Louder"
-#define CODEX_VENDOR_ID 0x303A
-#define CODEX_PRODUCT_ID 0x8360
-#define CODEX_DEVICE_VERSION 0x0101
-#define CODEX_MESSAGE_TYPE_JSON 2
-#define CODEX_REPORT_MAP_INDEX 0
-#define CODEX_SEND_FRAGMENT_DELAY_MS 4
+static const char *TAG = "codex_ble";
 
-static const char *TAG = "codex_micro";
-
-static const uint8_t s_report_map[] = {
-    0x06, 0x00, 0xFF,        /* Usage Page (Vendor Defined 0xFF00) */
-    0x09, 0x01,              /* Usage (1) */
-    0xA1, 0x01,              /* Collection (Application) */
-    0x85, 0x06,              /* Report ID (6) */
-    0x15, 0x00,              /* Logical Minimum (0) */
-    0x26, 0xFF, 0x00,        /* Logical Maximum (255) */
-    0x75, 0x08,              /* Report Size (8) */
-    0x95, 0x3F,              /* Report Count (63) */
-    0x09, 0x01,              /* Usage (1) */
-    0x81, 0x02,              /* Input (Data, Variable, Absolute) */
-    0x95, 0x3F,              /* Report Count (63) */
-    0x09, 0x02,              /* Usage (2) */
-    0x91, 0x02,              /* Output (Data, Variable, Absolute) */
-    0xC0                     /* End Collection */
-};
-
-static esp_hid_raw_report_map_t s_report_maps[] = {
-    {
-        .data = s_report_map,
-        .len = sizeof(s_report_map),
-    },
-};
-
-static esp_hid_device_config_t s_hid_config = {
-    .vendor_id = CODEX_VENDOR_ID,
-    .product_id = CODEX_PRODUCT_ID,
-    .version = CODEX_DEVICE_VERSION,
-    .device_name = CODEX_DEVICE_NAME,
-    .manufacturer_name = CODEX_MANUFACTURER_NAME,
-    .serial_number = NULL,
-    .report_maps = s_report_maps,
-    .report_maps_len = 1,
-};
-
+static codex_control_t *s_control;
+static const codex_transport_profile_t *s_profile;
 static esp_hidd_dev_t *s_hid_device;
 static SemaphoreHandle_t s_send_mutex;
-static codex_protocol_t s_protocol;
 static atomic_bool s_connected;
 static atomic_bool s_adv_data_ready;
 static atomic_bool s_scan_response_ready;
 static atomic_bool s_hid_ready;
+
+static esp_hid_raw_report_map_t s_report_maps[1];
+static esp_hid_device_config_t s_hid_config;
 
 static uint8_t s_hid_service_uuid[] = {
     0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80,
@@ -112,7 +70,6 @@ static void start_advertising_if_ready(void)
         !atomic_load(&s_hid_ready) || atomic_load(&s_connected)) {
         return;
     }
-
     const esp_err_t status = esp_ble_gap_start_advertising(&s_advertising_params);
     if (status != ESP_OK && status != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "start advertising failed: %s", esp_err_to_name(status));
@@ -132,7 +89,7 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
         break;
     case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
         if (params->adv_start_cmpl.status == ESP_BT_STATUS_SUCCESS) {
-            ESP_LOGI(TAG, "advertising as %s", CODEX_DEVICE_NAME);
+            ESP_LOGI(TAG, "advertising as %s", s_profile->device_name);
         } else {
             ESP_LOGE(TAG, "advertising failed, status=%d", params->adv_start_cmpl.status);
         }
@@ -181,8 +138,8 @@ static esp_err_t configure_gap(void)
     ESP_RETURN_ON_ERROR(esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &response_key,
                                                        sizeof(response_key)),
                         TAG, "set response key mask");
-    ESP_RETURN_ON_ERROR(esp_ble_gap_set_device_name(CODEX_DEVICE_NAME), TAG, "set device name");
-
+    ESP_RETURN_ON_ERROR(esp_ble_gap_set_device_name(s_profile->device_name), TAG,
+                        "set device name");
     ESP_RETURN_ON_ERROR(esp_ble_gap_config_adv_data(&s_advertising_data), TAG,
                         "configure advertising data");
     return esp_ble_gap_config_adv_data(&s_scan_response_data);
@@ -196,8 +153,10 @@ static esp_err_t initialize_bluetooth(void)
     }
 
     esp_bt_controller_config_t controller_config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_bt_controller_init(&controller_config), TAG, "initialize controller");
-    ESP_RETURN_ON_ERROR(esp_bt_controller_enable(ESP_BT_MODE_BLE), TAG, "enable BLE controller");
+    ESP_RETURN_ON_ERROR(esp_bt_controller_init(&controller_config), TAG,
+                        "initialize controller");
+    ESP_RETURN_ON_ERROR(esp_bt_controller_enable(ESP_BT_MODE_BLE), TAG,
+                        "enable BLE controller");
 
     esp_bluedroid_config_t bluedroid_config = BT_BLUEDROID_INIT_CONFIG_DEFAULT();
     bluedroid_config.ssp_en = false;
@@ -206,54 +165,58 @@ static esp_err_t initialize_bluetooth(void)
     return esp_bluedroid_enable();
 }
 
-static esp_err_t send_json(const char *json, void *context)
+static codex_status_t send_reports(uint8_t report_id, uint8_t report_map_index,
+                                   const uint8_t *reports, size_t report_count,
+                                   size_t report_size, uint32_t fragment_delay_ms,
+                                   void *context)
 {
     (void)context;
-    if (json == NULL || s_hid_device == NULL) {
-        return ESP_ERR_INVALID_ARG;
+    if (reports == NULL || report_count == 0 || report_size != s_profile->report_size) {
+        return CODEX_STATUS_INVALID_ARGUMENT;
+    }
+    if (s_hid_device == NULL) {
+        return CODEX_STATUS_NOT_INITIALIZED;
     }
     if (!atomic_load(&s_connected)) {
-        return ESP_ERR_INVALID_STATE;
+        return CODEX_STATUS_NOT_CONNECTED;
     }
-
-    const size_t json_length = strlen(json);
-    char *framed = malloc(json_length + 2);
-    if (framed == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    memcpy(framed, json, json_length);
-    framed[json_length] = '\n';
-    framed[json_length + 1] = '\0';
-
     if (xSemaphoreTake(s_send_mutex, portMAX_DELAY) != pdTRUE) {
-        free(framed);
-        return ESP_ERR_TIMEOUT;
+        return CODEX_STATUS_TRANSPORT_ERROR;
     }
 
-    esp_err_t status = ESP_OK;
-    const size_t framed_length = json_length + 1;
-    for (size_t offset = 0; offset < framed_length; offset += CODEX_PROTOCOL_PAYLOAD_SIZE) {
-        const size_t remaining = framed_length - offset;
-        const size_t chunk = remaining < CODEX_PROTOCOL_PAYLOAD_SIZE
-                                 ? remaining
-                                 : CODEX_PROTOCOL_PAYLOAD_SIZE;
-        uint8_t report[CODEX_PROTOCOL_REPORT_SIZE] = {0};
-        report[0] = CODEX_MESSAGE_TYPE_JSON;
-        report[1] = (uint8_t)chunk;
-        memcpy(report + 2, framed + offset, chunk);
-
-        status = esp_hidd_dev_input_set(s_hid_device, CODEX_REPORT_MAP_INDEX,
-                                        CODEX_PROTOCOL_REPORT_ID, report, sizeof(report));
+    codex_status_t result = CODEX_STATUS_OK;
+    for (size_t index = 0; index < report_count; ++index) {
+        const uint8_t *report = reports + index * report_size;
+        const esp_err_t status = esp_hidd_dev_input_set(s_hid_device, report_map_index,
+                                                        report_id, (uint8_t *)report,
+                                                        report_size);
         if (status != ESP_OK) {
+            ESP_LOGW(TAG, "send HID report failed: %s", esp_err_to_name(status));
+            result = CODEX_STATUS_TRANSPORT_ERROR;
             break;
         }
-        vTaskDelay(pdMS_TO_TICKS(CODEX_SEND_FRAGMENT_DELAY_MS));
+        if (index + 1 < report_count && fragment_delay_ms != 0) {
+            vTaskDelay(pdMS_TO_TICKS(fragment_delay_ms));
+        }
     }
-
     xSemaphoreGive(s_send_mutex);
-    free(framed);
-    return status;
+    return result;
 }
+
+static codex_status_t set_battery(uint8_t percentage, void *context)
+{
+    (void)context;
+    if (s_hid_device == NULL) {
+        return CODEX_STATUS_NOT_INITIALIZED;
+    }
+    const esp_err_t status = esp_hidd_dev_battery_set(s_hid_device, percentage);
+    return status == ESP_OK ? CODEX_STATUS_OK : CODEX_STATUS_TRANSPORT_ERROR;
+}
+
+static const codex_transport_ops_t s_transport_ops = {
+    .send_reports = send_reports,
+    .set_battery = set_battery,
+};
 
 static void hid_event_handler(void *handler_args, esp_event_base_t event_base, int32_t event_id,
                               void *event_data)
@@ -270,22 +233,24 @@ static void hid_event_handler(void *handler_args, esp_event_base_t event_base, i
         break;
     case ESP_HIDD_CONNECT_EVENT:
         atomic_store(&s_connected, true);
-        codex_protocol_reset(&s_protocol);
+        codex_control_transport_connected(s_control);
         ESP_LOGI(TAG, "host connected");
         break;
     case ESP_HIDD_OUTPUT_EVENT:
-        if (params != NULL && params->output.report_id == CODEX_PROTOCOL_REPORT_ID) {
-            const esp_err_t status = codex_protocol_receive_report(
-                &s_protocol, params->output.data, params->output.length);
-            if (status != ESP_OK && status != ESP_ERR_INVALID_STATE) {
-                ESP_LOGW(TAG, "process output report failed: %s", esp_err_to_name(status));
+        if (params != NULL && params->output.report_id == s_profile->report_id) {
+            const codex_status_t status = codex_control_receive_report(
+                s_control, params->output.data, params->output.length);
+            if (status != CODEX_STATUS_OK && status != CODEX_STATUS_NOT_CONNECTED) {
+                ESP_LOGW(TAG, "process output report failed: %s",
+                         codex_status_to_string(status));
             }
         }
         break;
     case ESP_HIDD_DISCONNECT_EVENT:
         atomic_store(&s_connected, false);
-        codex_protocol_reset(&s_protocol);
-        ESP_LOGI(TAG, "host disconnected, reason=%d", params != NULL ? params->disconnect.reason : 0);
+        codex_control_transport_disconnected(s_control);
+        ESP_LOGI(TAG, "host disconnected, reason=%d",
+                 params != NULL ? params->disconnect.reason : 0);
         start_advertising_if_ready();
         break;
     case ESP_HIDD_PROTOCOL_MODE_EVENT:
@@ -296,17 +261,39 @@ static void hid_event_handler(void *handler_args, esp_event_base_t event_base, i
     }
 }
 
-esp_err_t codex_micro_init(void)
+esp_err_t codex_ble_espidf_start(codex_control_t *control)
 {
+    ESP_RETURN_ON_FALSE(control != NULL, ESP_ERR_INVALID_ARG, TAG, "control is required");
+    ESP_RETURN_ON_FALSE(s_control == NULL, ESP_ERR_INVALID_STATE, TAG,
+                        "BLE transport already started");
+
+    s_control = control;
+    s_profile = codex_control_transport_profile();
     atomic_init(&s_connected, false);
     atomic_init(&s_adv_data_ready, false);
     atomic_init(&s_scan_response_ready, false);
     atomic_init(&s_hid_ready, false);
-    codex_protocol_init(&s_protocol, send_json, NULL);
+
+    s_report_maps[0].data = (uint8_t *)s_profile->report_map;
+    s_report_maps[0].len = s_profile->report_map_size;
+    s_hid_config = (esp_hid_device_config_t){
+        .vendor_id = s_profile->vendor_id,
+        .product_id = s_profile->product_id,
+        .version = s_profile->device_version,
+        .device_name = s_profile->device_name,
+        .manufacturer_name = s_profile->manufacturer_name,
+        .serial_number = NULL,
+        .report_maps = s_report_maps,
+        .report_maps_len = 1,
+    };
+
+    const codex_status_t bind_status =
+        codex_control_bind_transport(control, &s_transport_ops, NULL);
+    ESP_RETURN_ON_FALSE(bind_status == CODEX_STATUS_OK, ESP_FAIL, TAG,
+                        "bind Codex control transport");
 
     s_send_mutex = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(s_send_mutex != NULL, ESP_ERR_NO_MEM, TAG, "create send mutex");
-
     ESP_RETURN_ON_ERROR(initialize_bluetooth(), TAG, "initialize Bluetooth");
     ESP_RETURN_ON_ERROR(configure_gap(), TAG, "configure GAP");
     ESP_RETURN_ON_ERROR(esp_ble_gatts_register_callback(esp_hidd_gatts_event_handler), TAG,
@@ -316,83 +303,11 @@ esp_err_t codex_micro_init(void)
                         TAG, "initialize HID device");
 
     ESP_LOGI(TAG, "vendor HID ready VID=%04X PID=%04X usage=FF00 report=%u",
-             CODEX_VENDOR_ID, CODEX_PRODUCT_ID, CODEX_PROTOCOL_REPORT_ID);
+             s_profile->vendor_id, s_profile->product_id, s_profile->report_id);
     return ESP_OK;
 }
 
-bool codex_micro_is_connected(void)
+bool codex_ble_espidf_is_connected(void)
 {
     return atomic_load(&s_connected);
-}
-
-esp_err_t codex_micro_send_key(const char *key, codex_key_action_t action, int agent)
-{
-    if (key == NULL || key[0] == '\0') {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    cJSON *message = cJSON_CreateObject();
-    cJSON *params = cJSON_CreateObject();
-    if (message == NULL || params == NULL) {
-        cJSON_Delete(message);
-        cJSON_Delete(params);
-        return ESP_ERR_NO_MEM;
-    }
-
-    cJSON_AddStringToObject(message, "method", "v.oai.hid");
-    cJSON_AddStringToObject(params, "k", key);
-    cJSON_AddNumberToObject(params, "act", action);
-    if (agent >= 0) {
-        cJSON_AddNumberToObject(params, "ag", agent);
-    }
-    cJSON_AddItemToObject(message, "params", params);
-
-    char *json = cJSON_PrintUnformatted(message);
-    cJSON_Delete(message);
-    if (json == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    const esp_err_t status = send_json(json, NULL);
-    cJSON_free(json);
-    if (status == ESP_OK) {
-        ESP_LOGI(TAG, "key=%s action=%u", key, action);
-    }
-    return status;
-}
-
-esp_err_t codex_micro_send_joystick(float angle, float distance)
-{
-    cJSON *message = cJSON_CreateObject();
-    cJSON *params = cJSON_CreateObject();
-    if (message == NULL || params == NULL) {
-        cJSON_Delete(message);
-        cJSON_Delete(params);
-        return ESP_ERR_NO_MEM;
-    }
-
-    cJSON_AddStringToObject(message, "method", "v.oai.rad");
-    cJSON_AddNumberToObject(params, "a", angle);
-    cJSON_AddNumberToObject(params, "d", distance);
-    cJSON_AddItemToObject(message, "params", params);
-
-    char *json = cJSON_PrintUnformatted(message);
-    cJSON_Delete(message);
-    if (json == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    const esp_err_t status = send_json(json, NULL);
-    cJSON_free(json);
-    return status;
-}
-
-esp_err_t codex_micro_set_battery(uint8_t percentage, bool charging)
-{
-    const uint8_t bounded_percentage = percentage > 100 ? 100 : percentage;
-    codex_protocol_set_battery(&s_protocol, bounded_percentage, charging);
-    if (s_hid_device == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    return esp_hidd_dev_battery_set(s_hid_device, bounded_percentage);
 }

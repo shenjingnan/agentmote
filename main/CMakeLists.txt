@@ -3,15 +3,14 @@ idf_component_register(
         "agentmote_main.c"
         "microphone_input.c"
         "button_input.c"
-        "codex_micro.c"
-        "codex_protocol.c"
     INCLUDE_DIRS "."
     REQUIRES
+        codex_control
+        codex_transport_ble_espidf
         esp_driver_gpio
         esp_driver_i2s
-        esp_hid
+        esp_timer
         usb_device_uac
-        json
         nvs_flash
 )
 

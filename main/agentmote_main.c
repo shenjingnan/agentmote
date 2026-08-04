@@ -1,6 +1,7 @@
 #include "board_config.h"
 #include "button_input.h"
-#include "codex_micro.h"
+#include "codex_ble_espidf.h"
+#include "codex_control.h"
 #include "microphone_input.h"
 
 #include "esp_check.h"
@@ -17,12 +18,20 @@ static const char *TAG = "agentmote";
 
 typedef struct {
     const char *name;
-    const char *key;
+    codex_action_t action;
 } key_button_t;
 
-static const key_button_t s_mic_button = {.name = "Mic", .key = "ACT10"};
-static const key_button_t s_send_button = {.name = "Send", .key = "ACT12"};
-static const key_button_t s_approve_button = {.name = "Approve", .key = "ACT07"};
+static const key_button_t s_mic_button = {.name = "Mic", .action = CODEX_ACTION_MIC};
+static const key_button_t s_send_button = {.name = "Send", .action = CODEX_ACTION_SEND};
+static const key_button_t s_approve_button = {
+    .name = "Approve",
+    .action = CODEX_ACTION_APPROVE,
+};
+static const key_button_t s_decline_button = {
+    .name = "Decline",
+    .action = CODEX_ACTION_DECLINE,
+};
+static codex_control_t *s_codex;
 static int64_t s_decline_pressed_at_us;
 
 static esp_err_t initialize_nvs(void)
@@ -35,20 +44,51 @@ static esp_err_t initialize_nvs(void)
     return status;
 }
 
-static void send_key_state(const key_button_t *button, bool pressed)
+static esp_err_t initialize_codex_control(void)
 {
-    const codex_key_action_t action = pressed ? CODEX_KEY_PRESS : CODEX_KEY_RELEASE;
-    const esp_err_t status = codex_micro_send_key(button->key, action, -1);
-    if (status != ESP_OK) {
+    const codex_control_config_t config = {
+        .firmware_version = "0.1.0-agentmote",
+        .profile_index = 0,
+        .layer_index = 1,
+    };
+    const codex_status_t create_status = codex_control_create(&config, &s_codex);
+    if (create_status != CODEX_STATUS_OK) {
+        ESP_LOGE(TAG, "create Codex control failed: %s",
+                 codex_status_to_string(create_status));
+        return create_status == CODEX_STATUS_NO_MEMORY ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+
+    const esp_err_t transport_status = codex_ble_espidf_start(s_codex);
+    if (transport_status != ESP_OK) {
+        codex_control_destroy(s_codex);
+        s_codex = NULL;
+        return transport_status;
+    }
+    const codex_status_t battery_status = codex_control_set_battery(s_codex, 100, false);
+    if (battery_status != CODEX_STATUS_OK) {
+        ESP_LOGE(TAG, "set initial battery failed: %s",
+                 codex_status_to_string(battery_status));
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static void send_action_state(const key_button_t *button, bool pressed)
+{
+    const codex_action_phase_t phase =
+        pressed ? CODEX_ACTION_PRESS : CODEX_ACTION_RELEASE;
+    const codex_status_t status =
+        codex_control_send_action(s_codex, button->action, phase);
+    if (status != CODEX_STATUS_OK) {
         ESP_LOGW(TAG, "%s %s was not sent: %s", button->name,
                  pressed ? "press" : "release",
-                 esp_err_to_name(status));
+                 codex_status_to_string(status));
     }
 }
 
 static void key_button_changed(bool pressed, void *context)
 {
-    send_key_state((const key_button_t *)context, pressed);
+    send_action_state((const key_button_t *)context, pressed);
 }
 
 static void decline_button_changed(bool pressed, void *context)
@@ -71,17 +111,15 @@ static void decline_button_changed(bool pressed, void *context)
         return;
     }
 
-    const key_button_t decline_button = {.name = "Decline", .key = "ACT08"};
-    send_key_state(&decline_button, true);
+    send_action_state(&s_decline_button, true);
     vTaskDelay(pdMS_TO_TICKS(CLICK_RELEASE_DELAY_MS));
-    send_key_state(&decline_button, false);
+    send_action_state(&s_decline_button, false);
 }
 
 void app_main(void)
 {
     ESP_ERROR_CHECK(initialize_nvs());
-    ESP_ERROR_CHECK(codex_micro_init());
-    ESP_ERROR_CHECK(codex_micro_set_battery(100, false));
+    ESP_ERROR_CHECK(initialize_codex_control());
     ESP_ERROR_CHECK(microphone_input_start());
     ESP_ERROR_CHECK(button_input_start(AGENTMOTE_MIC_BUTTON_GPIO, key_button_changed,
                                        (void *)&s_mic_button));

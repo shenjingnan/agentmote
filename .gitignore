@@ -45,6 +45,7 @@ Build/
 build-*/
 sdkconfig
 sdkconfig.old
+.vscode/
 
 # CMake generated files
 CMakeFiles/

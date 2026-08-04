@@ -2,8 +2,8 @@
 
 #include "driver/gpio.h"
 
-/* bread-compact-wifi pin assignments. Only the Mic button is initialized in v1. */
-#define AGENTMOTE_AUDIO_INPUT_SAMPLE_RATE 16000
+/* bread-compact-wifi audio and button pin assignments. */
+#define AGENTMOTE_AUDIO_INPUT_SAMPLE_RATE 48000
 #define AGENTMOTE_AUDIO_OUTPUT_SAMPLE_RATE 24000
 
 #define AGENTMOTE_I2S_MIC_WS_GPIO GPIO_NUM_4

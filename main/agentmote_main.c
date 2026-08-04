@@ -1,6 +1,7 @@
 #include "board_config.h"
 #include "button_input.h"
 #include "codex_micro.h"
+#include "microphone_input.h"
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -81,6 +82,7 @@ void app_main(void)
     ESP_ERROR_CHECK(initialize_nvs());
     ESP_ERROR_CHECK(codex_micro_init());
     ESP_ERROR_CHECK(codex_micro_set_battery(100, false));
+    ESP_ERROR_CHECK(microphone_input_start());
     ESP_ERROR_CHECK(button_input_start(AGENTMOTE_MIC_BUTTON_GPIO, key_button_changed,
                                        (void *)&s_mic_button));
     ESP_ERROR_CHECK(button_input_start(AGENTMOTE_BOOT_BUTTON_GPIO, key_button_changed,

@@ -1,24 +1,20 @@
 if(CONFIG_AGENTMOTE_BOARD_M5STACK_STICKS3)
-    set(AGENTMOTE_SOURCES
-        "stick_s3_main.cpp"
-        "stick_s3_board.cpp"
-        "stick_s3_audio.cpp"
-        "stick_s3_ui.cpp"
-    )
+    set(AGENTMOTE_BOARD_DIR "boards/m5stack_sticks3")
 else()
-    set(AGENTMOTE_SOURCES
-        "agentmote_main.c"
-        "microphone_input.c"
-        "button_input.c"
-    )
+    # Kconfig is not resolved during ESP-IDF's first component-discovery pass.
+    # Match the Kconfig default until the selected board is available.
+    set(AGENTMOTE_BOARD_DIR "boards/breadboard")
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/${AGENTMOTE_BOARD_DIR}/board.cmake")
 
 # Board selection is a project Kconfig choice and is resolved after ESP-IDF's
 # first component-discovery pass. Keep board-only dependencies visible here so
 # minimal builds can discover their Kconfig symbols before selecting sources.
 idf_component_register(
-    SRCS ${AGENTMOTE_SOURCES}
-    INCLUDE_DIRS "."
+    SRCS ${AGENTMOTE_BOARD_SOURCES}
+    INCLUDE_DIRS "include"
+    PRIV_INCLUDE_DIRS "${AGENTMOTE_BOARD_DIR}"
     REQUIRES
         codex_control
         codex_transport_ble_espidf

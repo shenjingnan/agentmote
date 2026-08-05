@@ -1,9 +1,9 @@
-#include "stick_s3_ui.h"
+#include "ui.h"
 
 #include <math.h>
 #include <string.h>
 
-#include "stick_s3_config.h"
+#include "board_config.h"
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"

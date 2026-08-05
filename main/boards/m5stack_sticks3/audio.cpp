@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "stick_s3_board.h"
-#include "stick_s3_config.h"
+#include "board.h"
+#include "board_config.h"
 
 #include "driver/i2s_std.h"
 #include "esp_check.h"

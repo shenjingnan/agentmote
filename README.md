@@ -101,6 +101,26 @@ The two USB connectors have different jobs:
   connection. After this firmware starts it enumerates as an audio device, not
   as `USB JTAG/serial debug unit`.
 
+## Project layout
+
+Hardware applications live under `main/boards/<board-id>` so each board owns
+its entry point, pin configuration, inputs, audio, display, and other local
+drivers. Shared firmware components remain under `components`, while the
+internal microphone interface used by the board applications lives under
+`main/include`.
+
+To add another board:
+
+1. Add its option to the `AGENTMOTE_BOARD` choice in `main/Kconfig.projbuild`.
+2. Create `main/boards/<board-id>` with an `app_main` implementation and the
+   board's drivers.
+3. Add a `board.cmake` in that directory listing the board's source files, and
+   map the new Kconfig option to the directory in `main/CMakeLists.txt`.
+4. Add any required ESP-IDF or managed-component dependencies to the central
+   component registration and `main/idf_component.yml`.
+5. Add a board-specific `sdkconfig.<board-id>.defaults` when the hardware needs
+   settings beyond `sdkconfig.defaults`.
+
 ## Build
 
 The validated SDK is ESP-IDF v5.5.2. In this environment, `load_idf` is a zsh

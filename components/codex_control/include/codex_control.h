@@ -26,6 +26,8 @@ typedef enum {
     CODEX_ACTION_SEND,
     CODEX_ACTION_APPROVE,
     CODEX_ACTION_DECLINE,
+    CODEX_ACTION_FAST,
+    CODEX_ACTION_FORK,
 } codex_action_t;
 
 typedef enum {
@@ -42,10 +44,32 @@ typedef enum {
     CODEX_EVENT_HOST_FOCUSED_APP,
 } codex_event_type_t;
 
+#define CODEX_AGENT_COUNT 6
+#define CODEX_EFFECT_NAME_SIZE 16
+
+typedef enum {
+    CODEX_AGENT_FIELD_COLOR = 1U << 0,
+    CODEX_AGENT_FIELD_BRIGHTNESS = 1U << 1,
+    CODEX_AGENT_FIELD_EFFECT = 1U << 2,
+    CODEX_AGENT_FIELD_SPEED = 1U << 3,
+} codex_agent_field_t;
+
+typedef struct {
+    uint8_t id;
+    uint8_t fields;
+    uint32_t color_rgb;
+    float brightness;
+    float speed;
+    char effect[CODEX_EFFECT_NAME_SIZE];
+} codex_agent_status_t;
+
 typedef struct {
     codex_event_type_t type;
     /* Present only for host events and valid only for the duration of the callback. */
     const char *request_json;
+    /* Populated for CODEX_EVENT_HOST_STATUS; entries are partial host updates. */
+    const codex_agent_status_t *agent_statuses;
+    size_t agent_status_count;
 } codex_event_t;
 
 typedef void (*codex_event_callback_t)(const codex_event_t *event, void *context);
@@ -65,6 +89,8 @@ void codex_control_destroy(codex_control_t *control);
 bool codex_control_is_connected(const codex_control_t *control);
 codex_status_t codex_control_send_action(codex_control_t *control, codex_action_t action,
                                          codex_action_phase_t phase);
+codex_status_t codex_control_send_agent(codex_control_t *control, uint8_t agent,
+                                        codex_action_phase_t phase);
 codex_status_t codex_control_send_joystick(codex_control_t *control, float angle,
                                            float distance);
 codex_status_t codex_control_set_battery(codex_control_t *control, uint8_t percentage,

@@ -14,6 +14,8 @@ typedef struct {
     uint8_t battery;
     codex_event_type_t last_event;
     size_t event_count;
+    codex_agent_status_t agent_statuses[CODEX_AGENT_COUNT];
+    size_t agent_status_count;
 } fake_transport_t;
 
 static codex_status_t fake_send_reports(uint8_t report_id, uint8_t report_map_index,
@@ -43,6 +45,12 @@ static void record_event(const codex_event_t *event, void *context)
 {
     fake_transport_t *fake = context;
     fake->last_event = event->type;
+    fake->agent_status_count = event->agent_status_count;
+    if (event->agent_status_count != 0) {
+        assert(event->agent_status_count <= CODEX_AGENT_COUNT);
+        memcpy(fake->agent_statuses, event->agent_statuses,
+               event->agent_status_count * sizeof(event->agent_statuses[0]));
+    }
     ++fake->event_count;
 }
 
@@ -118,6 +126,22 @@ int main(void)
     decode_reports(&fake, json, sizeof(json));
     assert(strstr(json, "\"k\":\"ACT08\"") != NULL);
 
+    assert(codex_control_send_action(control, CODEX_ACTION_FAST, CODEX_ACTION_PRESS) ==
+           CODEX_STATUS_OK);
+    decode_reports(&fake, json, sizeof(json));
+    assert(strstr(json, "\"k\":\"ACT06\"") != NULL);
+    assert(codex_control_send_action(control, CODEX_ACTION_FORK, CODEX_ACTION_RELEASE) ==
+           CODEX_STATUS_OK);
+    decode_reports(&fake, json, sizeof(json));
+    assert(strstr(json, "\"k\":\"ACT09\"") != NULL);
+
+    assert(codex_control_send_agent(control, 4, CODEX_ACTION_PRESS) == CODEX_STATUS_OK);
+    decode_reports(&fake, json, sizeof(json));
+    assert(strstr(json, "\"k\":\"AG04\"") != NULL);
+    assert(strstr(json, "\"ag\":4") != NULL);
+    assert(codex_control_send_agent(control, 6, CODEX_ACTION_PRESS) ==
+           CODEX_STATUS_INVALID_ARGUMENT);
+
     assert(codex_control_send_raw_key(control, "CUSTOM-ACTION-WITH-A-LONG-NAME",
                                       CODEX_ACTION_STEP, 4) == CODEX_STATUS_OK);
     assert(fake.report_count > 1);
@@ -138,6 +162,22 @@ int main(void)
     assert(fake.last_event == CODEX_EVENT_HOST_FOCUSED_APP);
     decode_reports(&fake, json, sizeof(json));
     assert(strstr(json, "\"ok\":true") != NULL);
+
+    feed_json(control,
+              "{\"method\":\"v.oai.thstatus\",\"params\":[{\"id\":1,\"c\":16711935,"
+              "\"b\":0.5,\"e\":\"breath\",\"s\":1.25},{\"id\":5,\"b\":0}],\"id\":13}");
+    assert(fake.last_event == CODEX_EVENT_HOST_STATUS);
+    assert(fake.agent_status_count == 2);
+    assert(fake.agent_statuses[0].id == 1);
+    assert(fake.agent_statuses[0].fields ==
+           (CODEX_AGENT_FIELD_COLOR | CODEX_AGENT_FIELD_BRIGHTNESS |
+            CODEX_AGENT_FIELD_EFFECT | CODEX_AGENT_FIELD_SPEED));
+    assert(fake.agent_statuses[0].color_rgb == 0xFF00FFU);
+    assert(fake.agent_statuses[0].brightness == 0.5f);
+    assert(strcmp(fake.agent_statuses[0].effect, "breath") == 0);
+    assert(fake.agent_statuses[0].speed == 1.25f);
+    assert(fake.agent_statuses[1].id == 5);
+    assert(fake.agent_statuses[1].fields == CODEX_AGENT_FIELD_BRIGHTNESS);
 
     uint8_t invalid_report[REPORT_SIZE] = {2, 62};
     assert(codex_control_receive_report(control, invalid_report, sizeof(invalid_report)) ==

@@ -81,6 +81,15 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define UAC_ENTER_CRITICAL()    portENTER_CRITICAL(&s_mux)
 #define UAC_EXIT_CRITICAL()     portEXIT_CRITICAL(&s_mux)
 
+static void notify_stream_state(void)
+{
+    if (s_uac_device != NULL && s_uac_device->user_cfg.stream_state_cb != NULL) {
+        s_uac_device->user_cfg.stream_state_cb(s_uac_device->mic_active,
+                                               s_uac_device->spk_active,
+                                               s_uac_device->user_cfg.cb_ctx);
+    }
+}
+
 static void usb_phy_init(void)
 {
     // Configure USB PHY
@@ -108,12 +117,16 @@ void tud_mount_cb(void)
 {
     s_uac_device->spk_active = false;
     s_uac_device->mic_active = false;
+    notify_stream_state();
     ESP_LOGI(TAG, "USB mounted");
 }
 
 // Invoked when device is unmounted
 void tud_umount_cb(void)
 {
+    s_uac_device->spk_active = false;
+    s_uac_device->mic_active = false;
+    notify_stream_state();
     ESP_LOGI(TAG, "USB unmounted");
 }
 
@@ -125,6 +138,7 @@ void tud_suspend_cb(bool remote_wakeup_en)
     (void)remote_wakeup_en;
     s_uac_device->spk_active = false;
     s_uac_device->mic_active = false;
+    notify_stream_state();
     ESP_LOGI(TAG, "USB suspended");
 }
 
@@ -337,6 +351,8 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
     }
 #endif
 
+    notify_stream_state();
+
     return true;
 }
 
@@ -371,6 +387,8 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         printf("Microphone interface %d-%d opened\n", itf, alt);
     }
 #endif
+
+    notify_stream_state();
 
     return true;
 }
@@ -509,6 +527,7 @@ esp_err_t uac_device_init(uac_device_config_t *config)
     s_uac_device->user_cfg.cb_ctx = config->cb_ctx;
     s_uac_device->user_cfg.set_mute_cb = config->set_mute_cb;
     s_uac_device->user_cfg.set_volume_cb = config->set_volume_cb;
+    s_uac_device->user_cfg.stream_state_cb = config->stream_state_cb;
     s_uac_device->current_sample_rate = DEFAULT_SAMPLE_RATE;
     s_uac_device->mic_buf_write = s_uac_device->mic_buf1;
     s_uac_device->mic_buf_read = s_uac_device->mic_buf2;

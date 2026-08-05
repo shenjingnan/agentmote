@@ -1,0 +1,15 @@
+menu "AgentMote hardware"
+
+choice AGENTMOTE_BOARD
+    prompt "Board"
+    default AGENTMOTE_BOARD_BREADBOARD
+
+config AGENTMOTE_BOARD_BREADBOARD
+    bool "ESP32-S3 breadboard"
+
+config AGENTMOTE_BOARD_M5STACK_STICKS3
+    bool "M5Stack StickS3"
+
+endchoice
+
+endmenu

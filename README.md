@@ -1,15 +1,15 @@
 # AgentMote
 
-AgentMote is ESP-IDF firmware for an ESP32-S3 handheld controller that presents
-itself as a Codex Micro-compatible BLE HID device and a native USB microphone.
-Four vertically arranged buttons provide push-to-talk, send, approve, and
-guarded decline actions, while an INMP441 supplies audio when the Mac is used
-with its lid closed.
+AgentMote is ESP-IDF firmware that turns an ESP32-S3 device into a Codex
+Micro-compatible BLE controller and native USB microphone. It supports the
+original four-button breadboard and M5Stack StickS3 from one codebase. StickS3
+adds a task-status screen, a two-button gesture system, ES8311 microphone input,
+and safe local speaker cues.
 
 This is an independent, unofficial compatibility project. See
 [NOTICE.md](NOTICE.md) before distributing a device or firmware image.
 
-## What v1 does
+## What it does
 
 - Advertises over BLE as `Codex Micro` using the compatible vendor HID report.
 - Uses Just Works bonding and reconnects after a host disconnects.
@@ -23,12 +23,47 @@ This is an independent, unofficial compatibility project. See
   `AgentMote Microphone` (UAC 2.0, mono, 48 kHz, 16-bit).
 - Keeps microphone audio and Codex controls independent: audio uses USB, while
   buttons and host RPC continue to use BLE.
+- On StickS3, renders BLE/USB/battery state and all six host Agent task states.
+- Adds semantic Fast, Fork, and Agent 1–6 controls plus a two-button command
+  palette.
 
 ESP32-S3 does not support the Bluetooth Classic headset profiles, and its BLE
 stack does not expose a standard wireless microphone to macOS. AgentMote
 therefore uses the native USB/OTG port for reliable, driverless audio.
 
-## Hardware
+## M5Stack StickS3
+
+StickS3 uses its built-in display, ES8311 codec, MEMS microphone, speaker,
+250 mAh battery, and buttons on GPIO11 and GPIO12. No external wiring is needed.
+The power/reset button retains the M5PM1 factory behavior.
+
+Home-screen controls:
+
+| Input | Action |
+| --- | --- |
+| Key1 single click | Send |
+| Key1 double click | Approve |
+| Key1 hold, then release | Push-to-talk press/release |
+| Key2 single click | Select next assigned Agent slot |
+| Key2 double click | Open guarded Decline confirmation; Key2 confirms, Key1 cancels |
+| Key2 hold | Fork current chat |
+| Press both keys | Open command palette |
+
+The command palette contains Fast, Fork, and Agent 1–6. Key1 moves to the next
+entry and Key2 runs it. Hold Key1 or press both keys to close it. The palette
+closes after 8 seconds of inactivity; Decline confirmation cancels after 2
+seconds.
+
+Local tones acknowledge connection and successful/cancelled actions. Speaker
+volume is capped well below the hardware maximum and tones are suppressed while
+push-to-talk is active. The firmware intentionally exposes no USB speaker.
+
+When USB-C is connected, macOS can use `StickS3 Codex Microphone` as a mono
+48 kHz input while Codex controls remain on BLE. With USB disconnected, BLE
+controls continue to work, but audio comes from whichever microphone macOS or
+ChatGPT has selected; firmware cannot change the host input device itself.
+
+## Breadboard hardware
 
 Target: ESP32-S3 with the pin assignment from Xiaozhi
 `bread-compact-wifi`.
@@ -80,7 +115,23 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
-Flash and monitor through the CH343 connector:
+The default build remains the four-button breadboard. Build StickS3 into a
+separate directory so the two configurations never overwrite one another:
+
+```sh
+idf.py -B build-sticks3 \
+  -D SDKCONFIG=/tmp/agentmote-sdkconfig-sticks3 \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.sticks3.defaults' \
+  build
+```
+
+Flash StickS3 through its USB-C connector:
+
+```sh
+idf.py -B build-sticks3 -p /dev/cu.usbmodemXXXX flash monitor
+```
+
+For the breadboard, flash and monitor through the CH343 connector:
 
 ```sh
 idf.py -p /dev/cu.wchusbserialXXXX flash monitor
@@ -93,7 +144,8 @@ and USB mode.
 
 1. Flash the firmware and reboot the board.
 2. Connect the native USB port to the Mac.
-3. In macOS Sound settings or ChatGPT, select `AgentMote Microphone` as input.
+3. In macOS Sound settings or ChatGPT, select `AgentMote Microphone` or
+   `StickS3 Codex Microphone` as input.
 4. Open macOS System Settings > Bluetooth and connect to `Codex Micro`.
 5. Open the ChatGPT desktop application with Codex Micro support.
 6. Hold GPIO47 while speaking and release it to stop.
@@ -154,6 +206,8 @@ codex_ble_espidf_start(control);
 codex_control_set_battery(control, 95, false);
 codex_control_send_action(control, CODEX_ACTION_MIC, CODEX_ACTION_PRESS);
 codex_control_send_action(control, CODEX_ACTION_MIC, CODEX_ACTION_RELEASE);
+codex_control_send_action(control, CODEX_ACTION_FORK, CODEX_ACTION_PRESS);
+codex_control_send_agent(control, 2, CODEX_ACTION_PRESS);
 codex_control_send_joystick(control, 0.75f, 1.0f);
 ```
 
@@ -170,6 +224,10 @@ cmake -S components/codex_control -B /tmp/codex-control \
   -DCODEX_CONTROL_CJSON_DIR=/path/to/cJSON
 cmake --build /tmp/codex-control
 ctest --test-dir /tmp/codex-control --output-on-failure
+
+cmake -S components/two_button_input -B /tmp/two-button-input
+cmake --build /tmp/two-button-input
+ctest --test-dir /tmp/two-button-input --output-on-failure
 ```
 
 The wire identity and protocol remain private compatibility behavior and may

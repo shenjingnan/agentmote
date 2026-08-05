@@ -69,7 +69,9 @@ static void reset_receiver(codex_control_t *control)
 }
 
 static void notify_event(codex_control_t *control, codex_event_type_t type,
-                         const char *request_json)
+                         const char *request_json,
+                         const codex_agent_status_t *agent_statuses,
+                         size_t agent_status_count)
 {
     if (control->event_callback == NULL) {
         return;
@@ -77,8 +79,53 @@ static void notify_event(codex_control_t *control, codex_event_type_t type,
     const codex_event_t event = {
         .type = type,
         .request_json = request_json,
+        .agent_statuses = agent_statuses,
+        .agent_status_count = agent_status_count,
     };
     control->event_callback(&event, control->event_context);
+}
+
+static size_t parse_agent_statuses(const cJSON *params,
+                                   codex_agent_status_t statuses[CODEX_AGENT_COUNT])
+{
+    size_t count = 0;
+    const cJSON *value = NULL;
+    cJSON_ArrayForEach(value, params) {
+        if (!cJSON_IsObject(value) || count == CODEX_AGENT_COUNT) {
+            continue;
+        }
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(value, "id");
+        if (!cJSON_IsNumber(id) || id->valueint < 0 || id->valueint >= CODEX_AGENT_COUNT) {
+            continue;
+        }
+
+        codex_agent_status_t *status = &statuses[count];
+        memset(status, 0, sizeof(*status));
+        status->id = (uint8_t)id->valueint;
+
+        const cJSON *color = cJSON_GetObjectItemCaseSensitive(value, "c");
+        if (cJSON_IsNumber(color)) {
+            status->color_rgb = (uint32_t)color->valuedouble & 0xFFFFFFU;
+            status->fields |= CODEX_AGENT_FIELD_COLOR;
+        }
+        const cJSON *brightness = cJSON_GetObjectItemCaseSensitive(value, "b");
+        if (cJSON_IsNumber(brightness)) {
+            status->brightness = (float)brightness->valuedouble;
+            status->fields |= CODEX_AGENT_FIELD_BRIGHTNESS;
+        }
+        const cJSON *effect = cJSON_GetObjectItemCaseSensitive(value, "e");
+        if (cJSON_IsString(effect)) {
+            snprintf(status->effect, sizeof(status->effect), "%s", effect->valuestring);
+            status->fields |= CODEX_AGENT_FIELD_EFFECT;
+        }
+        const cJSON *speed = cJSON_GetObjectItemCaseSensitive(value, "s");
+        if (cJSON_IsNumber(speed)) {
+            status->speed = (float)speed->valuedouble;
+            status->fields |= CODEX_AGENT_FIELD_SPEED;
+        }
+        ++count;
+    }
+    return count;
 }
 
 static codex_status_t send_json(codex_control_t *control, const char *json)
@@ -231,19 +278,22 @@ static codex_status_t handle_rpc(codex_control_t *control, const cJSON *request)
     }
 
     if (strcmp(method, "v.oai.thstatus") == 0 && cJSON_IsArray(params)) {
-        notify_event(control, CODEX_EVENT_HOST_STATUS, control->receive_buffer);
+        codex_agent_status_t statuses[CODEX_AGENT_COUNT];
+        const size_t status_count = parse_agent_statuses(params, statuses);
+        notify_event(control, CODEX_EVENT_HOST_STATUS, control->receive_buffer, statuses,
+                     status_count);
         return send_success(control, request_id);
     }
     if (strcmp(method, "v.oai.rgbcfg") == 0 && cJSON_IsObject(params)) {
-        notify_event(control, CODEX_EVENT_HOST_LIGHTING, control->receive_buffer);
+        notify_event(control, CODEX_EVENT_HOST_LIGHTING, control->receive_buffer, NULL, 0);
         return send_success(control, request_id);
     }
     if (strcmp(method, "lights.preview") == 0) {
-        notify_event(control, CODEX_EVENT_HOST_LIGHTING, control->receive_buffer);
+        notify_event(control, CODEX_EVENT_HOST_LIGHTING, control->receive_buffer, NULL, 0);
         return send_success(control, request_id);
     }
     if (strcmp(method, "host.focused_app") == 0) {
-        notify_event(control, CODEX_EVENT_HOST_FOCUSED_APP, control->receive_buffer);
+        notify_event(control, CODEX_EVENT_HOST_FOCUSED_APP, control->receive_buffer, NULL, 0);
         return send_success(control, request_id);
     }
     return send_method_not_found(control, request_id);
@@ -341,11 +391,24 @@ codex_status_t codex_control_send_action(codex_control_t *control, codex_action_
         [CODEX_ACTION_SEND] = "ACT12",
         [CODEX_ACTION_APPROVE] = "ACT07",
         [CODEX_ACTION_DECLINE] = "ACT08",
+        [CODEX_ACTION_FAST] = "ACT06",
+        [CODEX_ACTION_FORK] = "ACT09",
     };
     if ((unsigned)action >= sizeof(action_keys) / sizeof(action_keys[0])) {
         return CODEX_STATUS_INVALID_ARGUMENT;
     }
     return codex_control_send_raw_key(control, action_keys[action], phase, -1);
+}
+
+codex_status_t codex_control_send_agent(codex_control_t *control, uint8_t agent,
+                                        codex_action_phase_t phase)
+{
+    if (agent >= CODEX_AGENT_COUNT) {
+        return CODEX_STATUS_INVALID_ARGUMENT;
+    }
+    char key[5];
+    snprintf(key, sizeof(key), "AG%02u", (unsigned)agent);
+    return codex_control_send_raw_key(control, key, phase, agent);
 }
 
 codex_status_t codex_control_send_raw_key(codex_control_t *control, const char *key,
@@ -436,7 +499,7 @@ void codex_control_transport_connected(codex_control_t *control)
     }
     atomic_store(&control->connected, true);
     reset_receiver(control);
-    notify_event(control, CODEX_EVENT_CONNECTED, NULL);
+    notify_event(control, CODEX_EVENT_CONNECTED, NULL, NULL, 0);
 }
 
 void codex_control_transport_disconnected(codex_control_t *control)
@@ -446,7 +509,7 @@ void codex_control_transport_disconnected(codex_control_t *control)
     }
     atomic_store(&control->connected, false);
     reset_receiver(control);
-    notify_event(control, CODEX_EVENT_DISCONNECTED, NULL);
+    notify_event(control, CODEX_EVENT_DISCONNECTED, NULL, NULL, 0);
 }
 
 codex_status_t codex_control_receive_report(codex_control_t *control, const uint8_t *data,

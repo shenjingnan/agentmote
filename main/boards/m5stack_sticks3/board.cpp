@@ -1,6 +1,6 @@
-#include "stick_s3_board.h"
+#include "board.h"
 
-#include "stick_s3_config.h"
+#include "board_config.h"
 
 #include "M5PM1.h"
 #include "driver/gpio.h"

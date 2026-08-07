@@ -1,9 +1,9 @@
 #include "codex_ble_espidf.h"
 #include "codex_control.h"
 #include "microphone_input.h"
-#include "stick_s3_board.h"
-#include "stick_s3_config.h"
-#include "stick_s3_ui.h"
+#include "board.h"
+#include "board_config.h"
+#include "ui.h"
 #include "two_button_input.h"
 
 #include <string.h>
